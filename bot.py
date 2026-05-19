@@ -3,6 +3,7 @@ import time
 import requests
 import logging
 import json
+import asyncio
 from dotenv import load_dotenv
 from telegram import Bot
 from telegram.constants import ParseMode
@@ -93,7 +94,7 @@ def format_message(launch, dex_data):
     )
     return msg
 
-def main():
+async def main():
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         logger.error("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not found in .env")
         return
@@ -121,11 +122,11 @@ def main():
                         logger.info(f"New token detected: {token_address}")
                         
                         # Wait a bit for DexScreener to index
-                        time.sleep(5) 
+                        await asyncio.sleep(5) 
                         dex_data = get_dexscreener_data(token_address)
                         
                         message = format_message(launch, dex_data)
-                        bot.send_message(
+                        await bot.send_message(
                             chat_id=TELEGRAM_CHAT_ID,
                             text=message,
                             parse_mode=ParseMode.MARKDOWN,
@@ -144,7 +145,7 @@ def main():
         except Exception as e:
             logger.error(f"Error in main loop: {e}")
 
-        time.sleep(CHECK_INTERVAL)
+        await asyncio.sleep(CHECK_INTERVAL)
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
