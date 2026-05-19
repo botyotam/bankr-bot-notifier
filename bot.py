@@ -2,6 +2,7 @@ import os
 import time
 import requests
 import logging
+import json
 from dotenv import load_dotenv
 from telegram import Bot
 from telegram.constants import ParseMode
@@ -12,6 +13,7 @@ load_dotenv()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL", 30)) # seconds
+PROCESSED_IDS_FILE = "processed_ids.txt"
 
 # API Endpoints
 BANKR_LAUNCHES_API = "https://api.bankr.bot/token-launches"
@@ -23,6 +25,17 @@ logging.basicConfig(
     level=logging.INFO
 )
 logger = logging.getLogger(__name__)
+
+def load_processed_ids():
+    if os.path.exists(PROCESSED_IDS_FILE):
+        with open(PROCESSED_IDS_FILE, "r") as f:
+            return set(f.read().splitlines())
+    return set()
+
+def save_processed_ids(ids):
+    with open(PROCESSED_IDS_FILE, "w") as f:
+        for _id in ids:
+            f.write(f"{_id}\n")
 
 def get_dexscreener_data(token_address):
     try:
@@ -86,7 +99,7 @@ def main():
         return
 
     bot = Bot(token=TELEGRAM_BOT_TOKEN)
-    processed_launches = set()
+    processed_launches = load_processed_ids()
 
     logger.info("Bot started monitoring...")
 
@@ -100,18 +113,10 @@ def main():
                 # Sort by timestamp to process oldest first if multiple new ones
                 launches.sort(key=lambda x: x.get("timestamp", 0))
 
+                new_launches_found = False
                 for launch in launches:
                     activity_id = launch.get("activityId")
                     if activity_id and activity_id not in processed_launches:
-                        # If this is the first run, just populate the set
-                        if not processed_launches:
-                            # To avoid spamming old launches on restart, 
-                            # we mark all current ones as processed
-                            for l in launches:
-                                processed_launches.add(l.get("activityId"))
-                            logger.info(f"Initial load: {len(processed_launches)} launches skipped.")
-                            break
-                        
                         token_address = launch.get("tokenAddress")
                         logger.info(f"New token detected: {token_address}")
                         
@@ -128,6 +133,10 @@ def main():
                         )
                         
                         processed_launches.add(activity_id)
+                        new_launches_found = True
+                
+                if new_launches_found:
+                    save_processed_ids(processed_launches)
             
             else:
                 logger.error(f"Failed to fetch launches: {response.status_code}")
