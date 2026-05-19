@@ -1,0 +1,141 @@
+import os
+import time
+import requests
+import logging
+from dotenv import load_dotenv
+from telegram import Bot
+from telegram.constants import ParseMode
+
+# Load environment variables
+load_dotenv()
+
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL", 30)) # seconds
+
+# API Endpoints
+BANKR_LAUNCHES_API = "https://api.bankr.bot/token-launches"
+DEXSCREENER_API = "https://api.dexscreener.com/latest/dex/tokens/"
+
+# Logging setup
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
+
+def get_dexscreener_data(token_address):
+    try:
+        response = requests.get(f"{DEXSCREENER_API}{token_address}")
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("pairs"):
+                # Get the first pair (usually the most relevant)
+                return data["pairs"][0]
+    except Exception as e:
+        logger.error(f"Error fetching DexScreener data: {e}")
+    return None
+
+def format_message(launch, dex_data):
+    token_name = launch.get("tokenName", "Unknown")
+    token_symbol = launch.get("tokenSymbol", "Unknown")
+    token_address = launch.get("tokenAddress", "N/A")
+    deployer = launch.get("deployer", {}).get("walletAddress", "Unknown")
+    fee_recipient = launch.get("feeRecipient", {}).get("walletAddress", "Unknown")
+    
+    price = "N/A"
+    liquidity = "N/A"
+    socials_text = ""
+    
+    if dex_data:
+        price = f"${dex_data.get('priceUsd', 'N/A')}"
+        liq_data = dex_data.get('liquidity', {})
+        liquidity = f"${liq_data.get('usd', 'N/A'):,.2f}" if isinstance(liq_data.get('usd'), (int, float)) else "N/A"
+        
+        # Socials
+        info = dex_data.get("info", {})
+        socials = info.get("socials", [])
+        websites = info.get("websites", [])
+        
+        social_links = []
+        for s in socials:
+            social_links.append(f"[{s.get('type').capitalize()}]({s.get('url')})")
+        for w in websites:
+            social_links.append(f"[Website]({w.get('url')})")
+        
+        if social_links:
+            socials_text = "\n🌐 *Sosial Media:* " + " | ".join(social_links)
+
+    msg = (
+        f"🚀 *Token Baru di Bankr.bot!*\n\n"
+        f"💎 *Nama:* {token_name} ({token_symbol})\n"
+        f"💰 *Harga:* {price}\n"
+        f"💧 *Liquidity:* {liquidity}\n"
+        f"📝 *CA:* `{token_address}`\n"
+        f"{socials_text}\n"
+        f"👤 *Deployer:* `{deployer}`\n"
+        f"💸 *Fee Recipient:* `{fee_recipient}`\n\n"
+        f"🔍 [DexScreener](https://dexscreener.com/base/{token_address}) | "
+        f"🐦 [Search on X](https://x.com/search?q={token_address})\n"
+    )
+    return msg
+
+def main():
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        logger.error("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not found in .env")
+        return
+
+    bot = Bot(token=TELEGRAM_BOT_TOKEN)
+    processed_launches = set()
+
+    logger.info("Bot started monitoring...")
+
+    while True:
+        try:
+            response = requests.get(BANKR_LAUNCHES_API)
+            if response.status_code == 200:
+                data = response.json()
+                launches = data.get("launches", [])
+                
+                # Sort by timestamp to process oldest first if multiple new ones
+                launches.sort(key=lambda x: x.get("timestamp", 0))
+
+                for launch in launches:
+                    activity_id = launch.get("activityId")
+                    if activity_id and activity_id not in processed_launches:
+                        # If this is the first run, just populate the set
+                        if not processed_launches:
+                            # To avoid spamming old launches on restart, 
+                            # we mark all current ones as processed
+                            for l in launches:
+                                processed_launches.add(l.get("activityId"))
+                            logger.info(f"Initial load: {len(processed_launches)} launches skipped.")
+                            break
+                        
+                        token_address = launch.get("tokenAddress")
+                        logger.info(f"New token detected: {token_address}")
+                        
+                        # Wait a bit for DexScreener to index
+                        time.sleep(5) 
+                        dex_data = get_dexscreener_data(token_address)
+                        
+                        message = format_message(launch, dex_data)
+                        bot.send_message(
+                            chat_id=TELEGRAM_CHAT_ID,
+                            text=message,
+                            parse_mode=ParseMode.MARKDOWN,
+                            disable_web_page_preview=False
+                        )
+                        
+                        processed_launches.add(activity_id)
+            
+            else:
+                logger.error(f"Failed to fetch launches: {response.status_code}")
+
+        except Exception as e:
+            logger.error(f"Error in main loop: {e}")
+
+        time.sleep(CHECK_INTERVAL)
+
+if __name__ == "__main__":
+    main()
